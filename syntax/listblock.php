@@ -75,13 +75,14 @@ class syntax_plugin_mediasyntax_listblock extends DokuWiki_Syntax_Plugin
 
 class Doku_Handler_Mediasyntax_List extends \dokuwiki\Parsing\Handler\Lists
 {
-  function interpretSyntax($match, &$type)
+  // DokuWiki 2026-07-14 and later: interpretSyntax(string): array with depth and type
+  protected function interpretSyntax(string $match): array
   {
     $pos=strpos($match,"*");
     if ($pos===false) $type="o";
     else $type="u";
     $level = strlen(trim($match));  // Mediasyntax
-    return $level;
+    return ['depth' => $level, 'type' => $type];
   }
 }
 
