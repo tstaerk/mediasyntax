@@ -111,83 +111,53 @@ class action_plugin_mediasyntax extends DokuWiki_Action_Plugin
      */
     function _cache_prepare(Doku_Event $event, $param)
     {
+        // Keep DokuWiki's page cache ON (2026-12-19). Earlier versions set
+        // $cache->depends['purge'] = true for every page, which switched the cache
+        // off site-wide and rebuilt every page on every view.
+        // Included pages ({{navbar_x}} templates) are baked into the page, so the
+        // page cache now depends on the files of every page it includes (two levels
+        // deep): editing a navbar still refreshes every page that uses it.
         global $ID;
-        global $INFO;
-        global $conf;
 
         $cache =& $event->data;
+        if (!isset($cache->page) || ($cache->page != $ID)) return;
+        if (!isset($cache->mode) || !in_array($cache->mode, $this->supportedModes)) return;
 
-        // we're only interested in instructions of the current page
-        // without the ID check we'd get the cache objects for included pages as well
-        if(!isset($cache->page) || ($cache->page != $ID)) return;
-        if(!isset($cache->mode) || !in_array($cache->mode, $this->supportedModes)) return;
-
-        if(!empty($INFO['userinfo']))
-        {
-            $include_key = $INFO['userinfo']['name'] . '|' . implode('|', $INFO['userinfo']['grps']);
+        $files = array(dirname(__FILE__) . '/plugin.info.txt');
+        foreach ($this->_included_pages($cache->page) as $page) {
+            $files[] = wikiFN($page);
         }
-        else
-        {
-            $include_key = '@ALL';
-        }
+        $cache->depends['files'] = empty($cache->depends['files']) ?
+            $files : array_merge($cache->depends['files'], $files);
+    }
 
-        $depends = p_get_metadata($ID, 'plugin_mediasyntax');
-
-        if($conf['allowdebug'])
-        {
-            dbglog('---- PLUGIN INCLUDE INCLUDE KEY START ----');
-            dbglog($include_key);
-            dbglog('---- PLUGIN INCLUDE INCLUDE KEY END ----');
-            dbglog('---- PLUGIN INCLUDE CACHE DEPENDS START ----');
-            dbglog($depends);
-            dbglog('---- PLUGIN INCLUDE CACHE DEPENDS END ----');
-        }
-
-        $cache->depends['purge'] = true; // kill some performance
-        if(is_array($depends))
-        {
-            $pages = array();
-            if(!isset($depends['keys'][$include_key]))
-            {
-                $cache->depends['purge'] = true; // include key not set - request purge
-            }
-            else
-            {
-                $pages = $depends['pages'];
+    /**
+     * Page ids included by a page with {{page}} template syntax, existing pages only,
+     * followed two levels deep (navbars that include navbars).
+     */
+    function _included_pages($id, $depth = 0)
+    {
+        static $memo = array();
+        if (isset($memo[$id])) return $memo[$id];
+        $memo[$id] = array();
+        $text = @file_get_contents(wikiFN($id));
+        if ($text === false || strpos($text, '{{') === false) return array();
+        preg_match_all('/\{\{(.+?)\}\}/u', $text, $m);
+        $found = array();
+        foreach (array_unique($m[1]) as $target) {
+            if (strpbrk($target, '>|') !== false) continue;      // media, video, interwiki embeds
+            $target = trim(preg_split('/[&#]/', $target, 2)[0]);
+            if ($target === '') continue;
+            $resolver = new \dokuwiki\File\PageResolver($id);
+            $page = $resolver->resolveId($target);
+            if ($page === '' || $page === $id || !page_exists($page, '', false)) continue;
+            $found[$page] = true;
+            if ($depth < 1) {
+                foreach ($this->_included_pages($page, $depth + 1) as $sub) $found[$sub] = true;
             }
         }
-        else
-        {
-            // nothing to do for us
-            return;
-        }
-
-        // add plugin.info.txt to depends for nicer upgrades
-        $cache->depends['files'][] = dirname(__FILE__) . '/plugin.info.txt';
-
-        $key = '';
-        foreach($pages as $page)
-        {
-            $page = cleanID($this->helper->_apply_macro($page));
-            resolve_pageid(getNS($ID), $page, $exists);
-            $file = wikiFN($page);
-            if(!in_array($cache->depends['files'], array($file)) && @file_exists($file))
-            {
-                $cache->depends['files'][] = $file;
-                $key .= '#' . $page . '|ACL' . auth_quickaclcheck($page);
-            }
-        }
-
-        // empty $key implies no includes, so nothing to do
-        if(empty($key)) return;
-
-        // mark the cache as being modified by the include plugin
-        $cache->include = true;
-
-        // set new cache key & cache name
-        // now also dependent on included page ids and their ACL_READ status
-        $cache->key .= $key;
-        $cache->cache = getCacheName($cache->key, $cache->ext);
+        unset($found[$id]);
+        return $memo[$id] = array_keys($found);
     }
 
     /**
