@@ -73,15 +73,36 @@ class syntax_plugin_mediasyntax_listblock extends DokuWiki_Syntax_Plugin
 
 /* ----- Mediasyntax List Call Writer ----- */
 
-class Doku_Handler_Mediasyntax_List extends \dokuwiki\Parsing\Handler\Lists
+// DokuWiki 2026-07-14 "Mort" and newer
+// Mort introduced AbstractListsRewriter and changed interpretSyntax()
+// to return an array containing both depth and type.
+if (class_exists(\dokuwiki\Parsing\Handler\AbstractListsRewriter::class))
 {
-  function interpretSyntax($match, &$type)
+  class Doku_Handler_Mediasyntax_List extends \dokuwiki\Parsing\Handler\Lists
   {
-    $pos=strpos($match,"*");
-    if ($pos===false) $type="o";
-    else $type="u";
-    $level = strlen(trim($match));  // Mediasyntax
-    return $level;
+    protected function interpretSyntax(string $match): array
+    {
+      $pos = strpos($match, '*');
+      if ($pos === false) $type = 'o';
+      else $type = 'u';
+      $level = strlen(trim($match));
+      return ['depth' => $level, 'type' => $type];
+    }
+  }
+}
+else
+{
+  // DokuWiki versions prior to "Mort"
+  class Doku_Handler_Mediasyntax_List extends \dokuwiki\Parsing\Handler\Lists
+  {
+    protected function interpretSyntax($match, &$type)
+    {
+      $pos = strpos($match, '*');
+      if ($pos === false) $type = 'o';
+      else $type = 'u';
+      $level = strlen(trim($match));
+      return $level;
+    }
   }
 }
 

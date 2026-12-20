@@ -111,53 +111,77 @@ class action_plugin_mediasyntax extends DokuWiki_Action_Plugin
      */
     function _cache_prepare(Doku_Event $event, $param)
     {
-        // Keep DokuWiki's page cache ON (2026-12-19). Earlier versions set
-        // $cache->depends['purge'] = true for every page, which switched the cache
-        // off site-wide and rebuilt every page on every view.
-        // Included pages ({{navbar_x}} templates) are baked into the page, so the
-        // page cache now depends on the files of every page it includes (two levels
-        // deep): editing a navbar still refreshes every page that uses it.
+        // No return value. Modifies the cache object in $event->data.
         global $ID;
 
         $cache =& $event->data;
         if (!isset($cache->page) || ($cache->page != $ID)) return;
         if (!isset($cache->mode) || !in_array($cache->mode, $this->supportedModes)) return;
 
-        $files = array(dirname(__FILE__) . '/plugin.info.txt');
-        foreach ($this->_included_pages($cache->page) as $page) {
-            $files[] = wikiFN($page);
-        }
-        $cache->depends['files'] = empty($cache->depends['files']) ?
-            $files : array_merge($cache->depends['files'], $files);
-    }
+        // we're only interested in instructions of the current page
+        // without the ID check we'd get the cache objects for included pages as well
+        if(!isset($cache->page) || ($cache->page != $ID)) return;
+        if(!isset($cache->mode) || !in_array($cache->mode, $this->supportedModes)) return;
 
-    /**
-     * Page ids included by a page with {{page}} template syntax, existing pages only,
-     * followed two levels deep (navbars that include navbars).
-     */
-    function _included_pages($id, $depth = 0)
-    {
-        static $memo = array();
-        if (isset($memo[$id])) return $memo[$id];
-        $memo[$id] = array();
-        $text = @file_get_contents(wikiFN($id));
-        if ($text === false || strpos($text, '{{') === false) return array();
-        preg_match_all('/\{\{(.+?)\}\}/u', $text, $m);
-        $found = array();
-        foreach (array_unique($m[1]) as $target) {
-            if (strpbrk($target, '>|') !== false) continue;      // media, video, interwiki embeds
-            $target = trim(preg_split('/[&#]/', $target, 2)[0]);
-            if ($target === '') continue;
-            $resolver = new \dokuwiki\File\PageResolver($id);
-            $page = $resolver->resolveId($target);
-            if ($page === '' || $page === $id || !page_exists($page, '', false)) continue;
-            $found[$page] = true;
-            if ($depth < 1) {
-                foreach ($this->_included_pages($page, $depth + 1) as $sub) $found[$sub] = true;
-            }
+        $pages = $this->_included_pages($ID);
+        if ($pages === false)
+        {
+            $cache->depends['purge'] = true;
+            return;
+        }
+
+        $cache->depends['files'][] = dirname(__FILE__) . '/plugin.info.txt';
+        $key = '';
+        foreach ($pages as $page)
+        {
+            $cache->depends['files'][] = wikiFN($page);
+            $key .= '#' . $page . '|ACL' . auth_quickaclcheck($page);
         }
         unset($found[$id]);
         return $memo[$id] = array_keys($found);
+    }
+
+    // Follow nested includes once per page, including circular references.
+    // Return false to bypass caching if dependencies cannot be determined.
+    function _included_pages($id)
+    {
+        $pending = array($id);
+        $seen = array($id => true); // avoid circular includes
+        $pages = array();
+
+        while ($pending)
+        {
+            $source = array_pop($pending);
+            $text = @file_get_contents(wikiFN($source));
+            if ($text === false) return false;
+            if (strpos($text, '{{') === false) continue;
+            if (!preg_match_all('/\{\{(.+?)\}\}/u', $text, $matches)) return false;
+
+            foreach (array_unique($matches[1]) as $target)
+            {
+                if (strpbrk($target, '>|@') !== false) return false;
+                $page = cleanID(preg_split('/[&#]/', $target, 2)[0]);
+                if ($page === '') return false;
+                $original = $page;
+                if (class_exists(\dokuwiki\File\PageResolver::class))
+                {
+                    $resolver = new \dokuwiki\File\PageResolver($source);
+                    $page = $resolver->resolveId($page);
+                    $exists = page_exists($page, '', false);
+                }
+                else
+                {
+                    resolve_pageid(getNS($source), $page, $exists);
+                }
+                if (!$exists || $page !== $original) return false;
+                if (isset($seen[$page])) continue;
+
+                $seen[$page] = true;
+                $pages[] = $page;
+                $pending[] = $page;
+            }
+        }
+        return $pages;
     }
 
     /**
