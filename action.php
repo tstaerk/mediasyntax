@@ -111,9 +111,8 @@ class action_plugin_mediasyntax extends DokuWiki_Action_Plugin
      */
     function _cache_prepare(Doku_Event $event, $param)
     {
+        // No return value. Modifies the cache object in $event->data.
         global $ID;
-        global $INFO;
-        global $conf;
 
         $cache =& $event->data;
 
@@ -122,60 +121,19 @@ class action_plugin_mediasyntax extends DokuWiki_Action_Plugin
         if(!isset($cache->page) || ($cache->page != $ID)) return;
         if(!isset($cache->mode) || !in_array($cache->mode, $this->supportedModes)) return;
 
-        if(!empty($INFO['userinfo']))
+        $pages = $this->_included_pages($ID);
+        if ($pages === false)
         {
-            $include_key = $INFO['userinfo']['name'] . '|' . implode('|', $INFO['userinfo']['grps']);
-        }
-        else
-        {
-            $include_key = '@ALL';
-        }
-
-        $depends = p_get_metadata($ID, 'plugin_mediasyntax');
-
-        if($conf['allowdebug'])
-        {
-            dbglog('---- PLUGIN INCLUDE INCLUDE KEY START ----');
-            dbglog($include_key);
-            dbglog('---- PLUGIN INCLUDE INCLUDE KEY END ----');
-            dbglog('---- PLUGIN INCLUDE CACHE DEPENDS START ----');
-            dbglog($depends);
-            dbglog('---- PLUGIN INCLUDE CACHE DEPENDS END ----');
-        }
-
-        $cache->depends['purge'] = true; // kill some performance
-        if(is_array($depends))
-        {
-            $pages = array();
-            if(!isset($depends['keys'][$include_key]))
-            {
-                $cache->depends['purge'] = true; // include key not set - request purge
-            }
-            else
-            {
-                $pages = $depends['pages'];
-            }
-        }
-        else
-        {
-            // nothing to do for us
+            $cache->depends['purge'] = true;
             return;
         }
 
-        // add plugin.info.txt to depends for nicer upgrades
         $cache->depends['files'][] = dirname(__FILE__) . '/plugin.info.txt';
-
         $key = '';
-        foreach($pages as $page)
+        foreach ($pages as $page)
         {
-            $page = cleanID($this->helper->_apply_macro($page));
-            resolve_pageid(getNS($ID), $page, $exists);
-            $file = wikiFN($page);
-            if(!in_array($cache->depends['files'], array($file)) && @file_exists($file))
-            {
-                $cache->depends['files'][] = $file;
-                $key .= '#' . $page . '|ACL' . auth_quickaclcheck($page);
-            }
+            $cache->depends['files'][] = wikiFN($page);
+            $key .= '#' . $page . '|ACL' . auth_quickaclcheck($page);
         }
 
         // empty $key implies no includes, so nothing to do
@@ -188,6 +146,49 @@ class action_plugin_mediasyntax extends DokuWiki_Action_Plugin
         // now also dependent on included page ids and their ACL_READ status
         $cache->key .= $key;
         $cache->cache = getCacheName($cache->key, $cache->ext);
+    }
+
+    // Follow nested includes once per page, including circular references.
+    // Return false to bypass caching if dependencies cannot be determined.
+    function _included_pages($id)
+    {
+        $pending = array($id);
+        $seen = array($id => true); // avoid circular includes
+        $pages = array();
+
+        while ($pending)
+        {
+            $source = array_pop($pending);
+            $text = @file_get_contents(wikiFN($source));
+            if ($text === false) return false;
+            if (strpos($text, '{{') === false) continue;
+            if (!preg_match_all('/\{\{(.+?)\}\}/u', $text, $matches)) return false;
+
+            foreach (array_unique($matches[1]) as $target)
+            {
+                if (strpbrk($target, '>|@') !== false) return false;
+                $page = cleanID(preg_split('/[&#]/', $target, 2)[0]);
+                if ($page === '') return false;
+                $original = $page;
+                if (class_exists(\dokuwiki\File\PageResolver::class))
+                {
+                    $resolver = new \dokuwiki\File\PageResolver($source);
+                    $page = $resolver->resolveId($page);
+                    $exists = page_exists($page, '', false);
+                }
+                else
+                {
+                    resolve_pageid(getNS($source), $page, $exists);
+                }
+                if (!$exists || $page !== $original) return false;
+                if (isset($seen[$page])) continue;
+
+                $seen[$page] = true;
+                $pages[] = $page;
+                $pending[] = $page;
+            }
+        }
+        return $pages;
     }
 
     /**
